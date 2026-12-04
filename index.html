@@ -1427,20 +1427,83 @@ function safeContent(s){
   return s.split("\\n").join("\n");
 }
 
-function renderBlockDemos(content){
-  if(!content||!S.exerciseLibrary?.length)return '';
-  const available=S.exerciseLibrary.map(normalizeExercise)
-    .filter(e=>e.is_active&&(e.gif_url||e.video_url)&&e.name)
-    .sort((a,b)=>b.name.length-a.name.length);
-  const found=[];
-  const seen=new Set();
-  String(content).split(/\\n|\n/).forEach(line=>{
-    const text=line.toLocaleLowerCase('pt-PT');
-    const match=available.find(e=>text.includes(e.name.toLocaleLowerCase('pt-PT')));
-    if(match&&!seen.has(match.id||match.name)){
-      seen.add(match.id||match.name);found.push(match);
+function matchBlockExercises(content,library){
+  if(!content||!library?.length)return [];
+  const exact=new Map(),alias=new Map();
+  function add(map,key,exercise){
+    if(!key)return;
+    const existing=map.get(key);
+    if(!map.has(key))map.set(key,exercise);
+    else if(existing&&(existing.id||existing.name)!==(exercise.id||exercise.name))map.set(key,null);
+  }
+  // Some live rows spell out the same names that older blocks abbreviate.
+  const canonicalEquivalents={
+    'russian kettlebell swing':'russian kb swing',
+    'american kettlebell swing':'american kb swing'
+  };
+  for(const raw of library){
+    const e=normalizeExercise(raw);
+    if(!e.name)continue;
+    const key=normalizeSearchText(e.name);
+    add(exact,key,e);
+    const equivalent=canonicalEquivalents[key];
+    const names=equivalent?[equivalent,...exerciseAliases(equivalent)]:exerciseAliases(e.name);
+    for(const name of names)add(alias,normalizeSearchText(name),e);
+  }
+  // Prefer one full exercise name; do not use partial names as fallbacks.
+  function lookup(text){
+    const key=normalizeSearchText(text);
+    return exact.has(key)?exact.get(key):alias.get(key);
+  }
+  function cleanRx(text){
+    return text.trim()
+      .replace(/^(?:[-*•▪]\s+|\d+[.)]\s+)/,'')
+      .replace(/^\d+\s*(?:s[ée]ries?|rondas?|voltas?|sets?|rounds?)\s+(?:de|of)\s+/i,'')
+      .replace(/^(?:(?:\d+(?:[.,]\d+)?(?:\s*[-–]\s*\d+)?)\s*(?:x|×)\s*)+/i,'')
+      .replace(/^\d+(?:[.,]\d+)?(?:\s*[-–]\s*\d+)?(?:\s*(?:reps?|seg(?:undos)?|s|min(?:utos)?|m|km|cal)\b|\s*['"′″])?\s+(?:de\s+)?/i,'')
+      .replace(/\s*(?:\((?:cada|por)\s+lado\)|(?:cada|por)\s+lado)\s*$/i,'')
+      .replace(/(?:\s+(?:x|×)\s*|\s+)\d+(?:[.,]\d+)?(?:\s*[-–]\s*\d+)?(?:\s*(?:reps?|seg(?:undos)?|s|min(?:utos)?|m|km|cal|kg)|\s*['"′″])?\s*$/i,'');
+  }
+  function splitOutsideParens(text,re){
+    const parts=[];
+    let depth=0,start=0;
+    for(let i=0;i<text.length;i++){
+      const c=text[i];
+      if(c==='('||c==='['){depth++;continue;}
+      if(c===')'||c===']'){depth=Math.max(0,depth-1);continue;}
+      if(!depth&&re.test(c)){parts.push(text.slice(start,i));start=i+1;}
     }
-  });
+    parts.push(text.slice(start));
+    return parts;
+  }
+  function resolve(segment){
+    const trimmed=segment.trim();
+    if(!trimmed)return [];
+    const prescription=cleanRx(trimmed);
+    const match=lookup(trimmed)||lookup(prescription);
+    if(match)return [match];
+    const combos=splitOutsideParens(trimmed,/[+;|]/);
+    if(combos.length>1)return combos.flatMap(resolve);
+    // A prescribed movement may have a separate tempo/cue note.
+    const note=trimmed.match(/^(.+?)(?:\s+[-–—]\s+|:\s+)(.+)$/);
+    if(note&&/^(?:notas?\s*:|tempo\s*[:=]|(?:devagar|controlado|controlada|sem pressa|com controlo)$)/i.test(note[2].trim())){
+      const label=lookup(note[1])||lookup(cleanRx(note[1]));
+      if(label)return [label];
+    }
+    return [];
+  }
+  const found=[],seen=new Set();
+  for(const line of String(content).split(/\\n|\r?\n/)){
+    for(const e of resolve(line)){
+      const key=e.id||e.name;
+      if(e.is_active&&(e.gif_url||e.video_url)&&!seen.has(key)){seen.add(key);found.push(e);}
+    }
+  }
+  return found;
+}
+
+function renderBlockDemos(content){
+  const found=matchBlockExercises(content,S.exerciseLibrary);
   if(!found.length)return '';
   return `<div class="block-demos">
     <div class="block-demos-title">Demonstrações</div>
